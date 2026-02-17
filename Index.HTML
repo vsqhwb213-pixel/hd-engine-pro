@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>HD ENGINE PRO - @vsqhwb-30i</title>
+    <style>
+        body { background: #000; color: #0f0; font-family: monospace; margin: 0; padding: 10px; overflow-x: hidden; user-select: none; }
+        .engine-room { border: 2px solid #0f0; background: #080808; padding: 10px; border-radius: 12px; max-width: 500px; margin: auto; box-shadow: 0 0 20px rgba(0,255,0,0.2); }
+        canvas { width: 100%; height: 220px; background: #000; border: 2px solid #0f0; touch-action: none; display: block; margin-bottom: 10px; cursor: crosshair; }
+        .param { background: #111; padding: 8px; border: 1px solid #222; border-radius: 5px; margin-bottom: 5px; }
+        input[type=range] { width: 100%; accent-color: #0f0; cursor: pointer; }
+        .group { border: 1px solid #333; padding: 10px; margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        button { border: 1px solid #0f0; background: #000; color: #0f0; padding: 12px; font-weight: bold; cursor: pointer; text-transform: uppercase; font-size: 11px; transition: 0.2s; }
+        button:hover { background: #0f0; color: #000; }
+        .rec-active { background: #f00 !important; color: #fff !important; animation: pulse 1s infinite; border-color: #fff !important; }
+        @keyframes pulse { 50% { opacity: 0.6; } }
+        #libModal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000f; z-index: 1000; padding: 10px; overflow-y: auto; }
+        .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(55px, 1fr)); gap: 5px; }
+        .upload-btn { background: #002244; border-color: #0088ff; color: #fff; grid-column: span 2; }
+        .status-bar { font-size: 10px; color: #0a0; margin-bottom: 5px; display: flex; justify-content: space-between; }
+    </style>
+</head>
+<body>
+
+<div class="engine-room">
+    <div class="status-bar">
+        <span id="loadInfo">ENGINE: READY</span>
+        <span id="recStatus">REC: OFF</span>
+    </div>
+    <canvas id="mainCanvas"></canvas>
+    
+    <div class="controls">
+        <div class="param">
+            <label>FREQ / PITCH: <b id="hzTxt">440</b> Hz</label>
+            <input type="range" id="freq" min="20" max="2500" value="440">
+        </div>
+        <div class="param">
+            <label>STRAIGHTEN (AUTO-FIX)</label>
+            <input type="range" id="straight" min="0" max="100" value="0">
+        </div>
+        <div class="param" style="display:flex; justify-content:space-between; align-items:center;">
+            <label>DIGITAL CRUSH (HARD)</label>
+            <input type="checkbox" id="digital">
+        </div>
+    </div>
+
+    <div class="group">
+        <button id="pwr">POWER</button>
+        <button id="pause">PAUSE</button>
+        <input type="file" id="fileInput" accept="audio/*" style="display:none;">
+        <button class="upload-btn" id="uploadBtn">LOAD AUDIO FILE</button>
+        <button id="lib">LIB (102)</button>
+        <button id="recBtn">START RECORD</button>
+    </div>
+
+    <div class="group" style="grid-template-columns: 1fr;">
+        <button onclick="savePage()" style="background: #222; border-color: #555;">SAVE ENGINE (.HTML)</button>
+    </div>
+
+    <div style="text-align:center; margin-top:10px; color:#0f0; font-size:10px; letter-spacing: 2px; opacity: 0.7;">
+        ENGINE BY VSQHWB-30I
+    </div>
+</div>
+
+<div id="libModal">
+    <button onclick="document.getElementById('libModal').style.display='none'" style="width:100%; color:red; padding:15px; background:#000; border:1px solid red; margin-bottom:10px;">CLOSE MODAL</button>
+    <div class="lib-grid" id="libGrid"></div>
+</div>
+
+<script>
+    let audioCtx, osc, gain, dest, recorder, chunks = [];
+    let isPlaying = false, isPaused = false, isRecording = false;
+    let waveData = new Float32Array(128).fill(0);
+    
+    const canvas = document.getElementById('mainCanvas');
+    const ctx = canvas.getContext('2d');
+    let drawing = false;
+
+    for(let i=0; i<128; i++) waveData[i] = Math.sin(i * Math.PI * 2 / 128);
+
+    function render() {
+        canvas.width = canvas.offsetWidth; canvas.height = canvas.offsetHeight;
+        ctx.fillStyle = '#000'; ctx.fillRect(0,0,canvas.width, canvas.height);
+        
+        ctx.strokeStyle = '#020';
+        ctx.lineWidth = 1;
+        for(let i=0; i<canvas.width; i+=40) {
+            ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,canvas.height); ctx.stroke();
+        }
+        for(let j=0; j<canvas.height; j+=40) {
+            ctx.beginPath(); ctx.moveTo(0,j); ctx.lineTo(canvas.width,j); ctx.stroke();
+        }
+
+        ctx.strokeStyle = isPlaying ? '#0f0' : '#444';
+        ctx.lineWidth = 4; ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for(let i=0; i<128; i++) {
+            const x = (i/127)*canvas.width;
+            const y = (canvas.height/2) - (waveData[i]*(canvas.height/2.5));
+            if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+        }
+        ctx.stroke();
+    }
+
+    setInterval(() => {
+        if (!isPlaying || isPaused) return;
+        const sVal = document.getElementById('straight').value / 500;
+        const digi = document.getElementById('digital').checked;
+        
+        for(let i=0; i<128; i++) {
+            if(sVal > 0) {
+                let target = Math.sin(i * Math.PI * 2 / 128);
+                waveData[i] += (target - waveData[i]) * sVal;
+            }
+            if(digi) {
+                if(waveData[i] > 0.05) waveData[i] = 0.85;
+                else if(waveData[i] < -0.05) waveData[i] = -0.85;
+                else waveData[i] = 0;
+            }
+        }
+        render();
+        if(osc) updateWave();
+    }, 30);
+
+    function updateWave() {
+        if(!audioCtx) return;
+        const real = new Float32Array(129), imag = new Float32Array(129);
+        for(let n=0; n<128; n++) real[n+1] = waveData[n];
+        try {
+            const wave = audioCtx.createPeriodicWave(real, imag);
+            osc.setPeriodicWave(wave);
+        } catch(e) {}
+    }
+
+    function actDraw(e) {
+        if(!drawing) return;
+        const r = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        const xPos = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+        const yVal = (r.height / 2 - (clientY - r.top)) / (r.height / 2.5);
+        const idx = Math.floor(xPos * 127);
+        waveData[idx] = Math.max(-1, Math.min(1, yVal));
+    }
+
+    canvas.onmousedown = (e) => { drawing = true; actDraw(e); };
+    window.onmouseup = () => drawing = false;
+    canvas.onmousemove = actDraw;
+    canvas.ontouchstart = (e) => { drawing = true; actDraw(e); e.preventDefault(); };
+    canvas.ontouchmove = (e) => { actDraw(e); e.preventDefault(); };
+
+    document.getElementById('pwr').onclick = function() {
+        if (!isPlaying) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            osc = audioCtx.createOscillator(); gain = audioCtx.createGain();
+            dest = audioCtx.createMediaStreamDestination();
+            osc.frequency.value = document.getElementById('freq').value;
+            gain.gain.value = 0.5;
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            gain.connect(dest);
+            updateWave(); osc.start();
+            this.style.background = "#0f0"; this.style.color = "#000"; isPlaying = true;
+        } else {
+            osc.stop(); isPlaying = false;
+            this.style.background = "#000"; this.style.color = "#0f0";
+        }
+    };
+
+    document.getElementById('uploadBtn').onclick = () => document.getElementById('fileInput').click();
+
+    document.getElementById('fileInput').onchange = function(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        document.getElementById('loadInfo').innerText = "LOADING...";
+        const reader = new FileReader();
+        reader.onload = async (ev) => {
+            try {
+                const tempCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const buffer = await tempCtx.decodeAudioData(ev.target.result);
+                const data = buffer.getChannelData(0);
+                const step = Math.floor(data.length / 128);
+                for(let i=0; i<128; i++) {
+                    waveData[i] = data[Math.min(data.length - 1, i * step)] || 0;
+                }
+                document.getElementById('loadInfo').innerText = "FILE LOADED";
+                render();
+                if(isPlaying) updateWave();
+            } catch(err) {
+                document.getElementById('loadInfo').innerText = "LOAD ERROR";
+            }
+        };
+        reader.readAsArrayBuffer(file);
+    };
+
+    document.getElementById('recBtn').onclick = function() {
+        if (!isPlaying) return;
+        if (!isRecording) {
+            chunks = [];
+            recorder = new MediaRecorder(dest.stream);
+            recorder.ondataavailable = e => chunks.push(e.data);
+            recorder.onstop = () => {
+                const blob = new Blob(chunks, { type: 'audio/webm' });
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob); a.download = "vsqhwb_engine_record.webm"; a.click();
+            };
+            recorder.start();
+            this.classList.add('rec-active'); this.innerText = "STOP & SAVE";
+            isRecording = true;
+        } else {
+            recorder.stop();
+            this.classList.remove('rec-active'); this.innerText = "START RECORD";
+            isRecording = false;
+        }
+    };
+
+    document.getElementById('pause').onclick = function() {
+        if(!audioCtx) return;
+        if(!isPaused) { audioCtx.suspend(); this.innerText = "RESUME"; isPaused = true; }
+        else { audioCtx.resume(); this.innerText = "PAUSE"; isPaused = false; }
+    };
+
+    document.getElementById('lib').onclick = () => document.getElementById('libModal').style.display='block';
+    const grid = document.getElementById('libGrid');
+    for(let k=1; k<=102; k++) {
+        const b = document.createElement('button'); b.innerText = 'W'+k;
+        b.onclick = () => {
+            for(let i=0; i<128; i++) waveData[i] = Math.sin(i*k/10) * Math.cos(i/(k+1));
+            document.getElementById('libModal').style.display='none';
+            if(isPlaying) updateWave();
+        };
+        grid.appendChild(b);
+    }
+
+    function savePage() {
+        const blob = new Blob([document.documentElement.outerHTML], {type: "text/html"});
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob); a.download = "HD_Engine_vsqhwb.html"; a.click();
+    }
+
+    document.getElementById('freq').oninput = (e) => {
+        document.getElementById('hzTxt').innerText = e.target.value;
+        if(osc) osc.frequency.value = e.target.value;
+    };
+    render();
+</script>
+</body>
+</html>
+
